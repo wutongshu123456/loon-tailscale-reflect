@@ -15,9 +15,11 @@ run() { if [[ "$DRY_RUN" == "1" ]]; then printf '[dry-run] %s\n' "$*"; else "$@"
 if [[ "$DRY_RUN" != "1" && "$(id -u)" != "0" ]]; then
   die "run with sudo (root required to install systemd units and nft rules)"
 fi
-for cmd in bash python3 tailscale nft systemctl; do
-  command -v "$cmd" >/dev/null 2>&1 || die "required command not found: $cmd"
-done
+if [[ "$DRY_RUN" != "1" ]]; then
+  for cmd in bash python3 tailscale nft systemctl; do
+    command -v "$cmd" >/dev/null 2>&1 || die "required command not found: $cmd"
+  done
+fi
 bash -n loon-reflect.sh || die "loon-reflect.sh has a syntax error"
 
 # Validate any explicitly configured IOS_IP (format + CGNAT range + peer).
