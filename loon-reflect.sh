@@ -28,6 +28,7 @@
 #   loon-reflect.sh remove        tear down and restore original state
 #   loon-reflect.sh status        one-shot diagnosis with judgement
 #   loon-reflect.sh discover      print discovered iPhone instance IPs
+#   loon-reflect.sh check         generate + nft -c syntax-check only, change nothing
 #   loon-reflect.sh --dry-run …   print what would run, change nothing
 #
 # Config (environment or /etc/loon-reflect.conf via systemd):
@@ -43,7 +44,7 @@
 #   STATE_DIR         state dir (default /var/lib/loon-reflect)
 set -euo pipefail
 
-VERSION="2.0.0"
+VERSION="2.1.0"
 REFLECT_IP="${REFLECT_IP:-10.7.0.1}"
 IOS_HOST_PREFIX="${IOS_HOST_PREFIX:-loon-iphone}"
 IOS_DISCOVER="${IOS_DISCOVER:-1}"
@@ -61,7 +62,7 @@ MODE="apply"
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
-    apply|reconcile|remove|status|discover) MODE="$arg" ;;
+    apply|reconcile|remove|status|discover|check) MODE="$arg" ;;
     --help|-h)
       sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
@@ -110,11 +111,14 @@ ts_status_json() {
   if [[ -n "${STATUS_JSON_FILE:-}" ]]; then cat "$STATUS_JSON_FILE"
   else "$TAILSCALE_BIN" status --json; fi
 }
+# Real `tailscale status --self --json` returns the FULL status object with
+# PrimaryRoutes nested under .Self (verified on tailscale 1.106). Normalize
+# every source to the Self object so callers read top-level fields.
 ts_self_json() {
   if [[ -n "${SELF_JSON_FILE:-}" ]]; then cat "$SELF_JSON_FILE"
-  elif [[ -n "${STATUS_JSON_FILE:-}" ]]; then
-    python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("Self",{})))' <"$STATUS_JSON_FILE"
-  else "$TAILSCALE_BIN" status --self --json; fi
+  elif [[ -n "${STATUS_JSON_FILE:-}" ]]; then cat "$STATUS_JSON_FILE"
+  else "$TAILSCALE_BIN" status --self --json; fi |
+  python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps(d.get("Self", d) if isinstance(d, dict) else {}))'
 }
 ts_prefs_json() {
   if [[ -n "${PREFS_JSON_FILE:-}" ]]; then cat "$PREFS_JSON_FILE"
@@ -176,7 +180,8 @@ collect_ips() {
     for o in "${out[@]}"; do [[ "$o" == "$ip" ]] && seen=1; done
     [[ "$seen" == "0" ]] && out+=("$ip")
   done
-  printf '%s\n' "${out[@]}"
+  [[ ${#out[@]} -gt 0 ]] && printf '%s\n' "${out[@]}"
+  return 0
 }
 
 # Advertised routes (including pending approval) minus our reflect route.
@@ -245,7 +250,7 @@ table ip ${TABLE} {
         type nat hook prerouting priority dstnat - 10; policy accept;
 EOF
   for ip in "$@"; do
-    echo "        iifname \"${iface}\" ip saddr ${ip} ip daddr ${REFLECT_IP} ct mark set ${CT_MARK} counter comment \"pre:${ip}\" dnat to ${ip}"
+    echo "        iifname \"${iface}\" ip saddr ${ip} ip daddr ${REFLECT_IP} ct mark set ${CT_MARK} counter dnat to ${ip} comment \"pre:${ip}\""
   done
   cat <<EOF
     }
@@ -253,8 +258,7 @@ EOF
         type filter hook forward priority filter - 10; policy accept;
 EOF
   for ip in "$@"; do
-    echo "        iifname \"${iface}\" oifname \"${iface}\" ip saddr ${ip} ip daddr ${ip} ct mark ${CT_MARK} counter comment \"fwd:${ip}\" accept"
-    echo "        iifname \"${iface}\" oifname \"${iface}\" ip saddr ${ip} ip daddr ${ip} counter comment \"fwd-ret:${ip}\" accept"
+    echo "        iifname \"${iface}\" oifname \"${iface}\" ip saddr ${ip} ip daddr ${ip} ct mark ${CT_MARK} counter accept comment \"fwd:${ip}\""
   done
   cat <<EOF
     }
@@ -262,7 +266,7 @@ EOF
         type nat hook postrouting priority srcnat - 10; policy accept;
 EOF
   for ip in "$@"; do
-    echo "        oifname \"${iface}\" ip saddr ${ip} ip daddr ${ip} ct mark ${CT_MARK} counter comment \"post:${ip}\" snat to ${nas}"
+    echo "        oifname \"${iface}\" ip saddr ${ip} ip daddr ${ip} ct mark ${CT_MARK} counter snat to ${nas} comment \"post:${ip}\""
   done
   echo "    }"
   echo "}"
@@ -287,17 +291,51 @@ apply() {
   [[ ${#ips[@]} -gt 0 ]] || die "no iPhone instance found (prefix '${IOS_HOST_PREFIX}'); set IOS_IP or check Loon Tailscale node is online"
   mapfile -t base < <(base_routes)
 
-  # 1) Build + syntax-check the ruleset BEFORE touching routes, so a bad
-  #    ruleset can never leave an advertised route pointing at a black hole.
+  # Was our route already advertised before we touch anything? Rollback
+  # must restore exactly that prior state: route and table together.
+  local was_advertised=0
+  if ts_prefs_json | REFLECT_IP="$REFLECT_IP" python3 -c '
+import json,os,sys
+try: routes=json.load(sys.stdin).get("AdvertiseRoutes") or []
+except Exception: routes=[]
+sys.exit(0 if os.environ["REFLECT_IP"]+"/32" in routes else 1)'; then
+    was_advertised=1
+  fi
+
+  # 1) Build + syntax-check the ruleset BEFORE touching routes or the
+  #    existing table, so a bad ruleset can never tear down a working
+  #    reflection or leave an advertised route pointing at a black hole.
   local tmp
   tmp="$(mktemp)"
   # shellcheck disable=SC2064
   trap "rm -f '$tmp'" RETURN
   gen_nft "$nas" "$iface" "${ips[@]}" >"$tmp"
+  if [[ "$MODE" == "check" ]]; then
+    if [[ "$DRY_RUN" == "1" ]]; then
+      log "[dry-run] nft ruleset:"; sed 's/^/    /' "$tmp"
+    else
+      "$NFT_BIN" -c -f "$tmp" || die "nft ruleset failed syntax check; nothing changed"
+      log "check OK: ruleset for ${ips[*]} passes nft -c; nothing changed"
+    fi
+    return 0
+  fi
   if [[ "$DRY_RUN" == "1" ]]; then
     log "[dry-run] nft ruleset:"; sed 's/^/    /' "$tmp"
   else
     "$NFT_BIN" -c -f "$tmp" || die "nft ruleset failed syntax check; nothing changed"
+  fi
+
+  # Reconcile fast path: nothing changed -> do not replace the table.
+  # Replacing it every minute would zero the named counters and destroy
+  # the very evidence `status` uses to judge whether traffic arrived.
+  if [[ "$MODE" == "reconcile" && "$DRY_RUN" != "1" \
+        && "$(state_get ips)" == "$(join_csv "${ips[@]}")" \
+        && "$(state_get nas_ip)" == "$nas" \
+        && "$(state_get iface)" == "$iface" \
+        && "$was_advertised" == "1" ]] \
+     && "$NFT_BIN" list table ip "$TABLE" >/dev/null 2>&1; then
+    log "reconcile: instances unchanged (${ips[*]}); table and counters kept"
+    return 0
   fi
 
   # 2) IPv4 forwarding (record original value once, for clean remove).
@@ -312,22 +350,24 @@ apply() {
   fi
 
   # 3) Atomically replace the nft table, then advertise the route.
-  #    Any failure after this point rolls both back.
-  local advertised=0
-  rollback() {
-    log "rolling back after failure" >&2
-    [[ "$advertised" == "1" ]] && "$TAILSCALE_BIN" set --advertise-routes="$(join_csv "${base[@]}")" 2>/dev/null || true
-    "$NFT_BIN" delete table ip "$TABLE" 2>/dev/null || true
-  }
+  #    nft -f is one transaction: if the load fails the OLD table stays,
+  #    so rollback must not delete it. If advertising fails, restore the
+  #    prior pair: previously advertised -> keep the (new, checked) table
+  #    so the route still has a reflector; not advertised -> withdraw
+  #    the route and delete the table. Never route-without-table.
   if [[ "$DRY_RUN" == "1" ]]; then
     log "[dry-run] nft -f <ruleset>  (atomic replace of table ip ${TABLE})"
     log "[dry-run] tailscale set --advertise-routes=$(join_csv "${base[@]}" "${REFLECT_IP}/32")"
   else
-    "$NFT_BIN" -f "$tmp" || { rollback; die "failed to load nft table; rolled back"; }
+    "$NFT_BIN" -f "$tmp" || die "failed to load nft table; previous table and routes untouched"
     if ! "$TAILSCALE_BIN" set --advertise-routes="$(join_csv "${base[@]}" "${REFLECT_IP}/32")"; then
-      rollback; die "failed to advertise ${REFLECT_IP}/32; rolled back"
+      if [[ "$was_advertised" == "1" ]]; then
+        die "failed to re-advertise ${REFLECT_IP}/32; route was already advertised, checked table kept (no black hole)"
+      fi
+      "$TAILSCALE_BIN" set --advertise-routes="$(join_csv "${base[@]}")" 2>/dev/null || true
+      "$NFT_BIN" delete table ip "$TABLE" 2>/dev/null || true
+      die "failed to advertise ${REFLECT_IP}/32; route and table rolled back together"
     fi
-    advertised=1
   fi
 
   state_put ips "$(join_csv "${ips[@]}")"
@@ -349,7 +389,8 @@ remove_all() {
       run iptables -D FORWARD -i "$(detect_iface)" -o "$(detect_iface)" -s "$ip" -d "$ip" -j ACCEPT 2>/dev/null || true
     done
   fi
-  run "$TAILSCALE_BIN" set --advertise-routes="$(join_csv "${base[@]}")"
+  run "$TAILSCALE_BIN" set --advertise-routes="$(join_csv "${base[@]}")" \
+    || log "WARNING: could not withdraw ${REFLECT_IP}/32 advertisement; withdraw it in the Tailscale admin console" >&2
   if [[ "$DRY_RUN" == "1" ]]; then
     log "[dry-run] rm -f $SYSCTL_FILE; restore ip_forward=$(state_get ip_forward.orig)"
   else
@@ -389,7 +430,7 @@ status() {
 }
 
 case "$MODE" in
-  apply|reconcile) apply ;;
+  apply|reconcile|check) apply ;;
   remove) remove_all ;;
   status) status ;;
   discover) collect_ips ;;

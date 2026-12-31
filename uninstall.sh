@@ -5,10 +5,14 @@ set -euo pipefail
 [[ "$(id -u)" == "0" ]] || { echo "ERROR: run with sudo" >&2; exit 1; }
 
 systemctl disable --now loon-reflect-reconcile.timer 2>/dev/null || true
-# ExecStop runs `loon-reflect.sh remove`: deletes nft table, restores
-# advertised routes + ip_forward, removes the sysctl file and state.
-systemctl disable --now loon-reflect.service 2>/dev/null || true
-[[ -x /usr/local/sbin/loon-reflect.sh ]] && /usr/local/sbin/loon-reflect.sh remove || true
+# Remove exactly once: if the unit is active, disable --now runs ExecStop
+# (loon-reflect.sh remove); only run remove directly when it is not.
+if systemctl is-active --quiet loon-reflect.service 2>/dev/null; then
+  systemctl disable --now loon-reflect.service 2>/dev/null || true
+else
+  systemctl disable loon-reflect.service 2>/dev/null || true
+  [[ -x /usr/local/sbin/loon-reflect.sh ]] && /usr/local/sbin/loon-reflect.sh remove || true
+fi
 
 rm -f /etc/systemd/system/loon-reflect.service \
       /etc/systemd/system/loon-reflect-reconcile.service \

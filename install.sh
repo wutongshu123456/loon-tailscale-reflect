@@ -31,9 +31,16 @@ if [[ -n "${IOS_IP:-}" ]]; then
   IFS=, read -ra _ips <<<"$IOS_IP"
   for ip in "${_ips[@]}"; do
     ip="${ip//[[:space:]]/}"
-    [[ "$ip" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}$ ]] \
-      || die "IOS_IP '$ip' is not a Tailscale CGNAT address (100.64.0.0/10); fix loon-reflect.conf or leave IOS_IP empty for auto-discovery"
+    python3 -c 'import ipaddress,sys; a=ipaddress.ip_address(sys.argv[1]); sys.exit(0 if a in ipaddress.ip_network("100.64.0.0/10") else 1)' "$ip" 2>/dev/null \
+      || die "IOS_IP '$ip' is not a valid Tailscale CGNAT address (100.64.0.0/10); fix loon-reflect.conf or leave IOS_IP empty for auto-discovery"
   done
+fi
+
+# --- pre-check the new ruleset before overwriting anything ----------------
+# (skipped in dry-run: CI machines may lack tailscale/nft and any instances)
+if [[ "$DRY_RUN" != "1" ]]; then
+  bash ./loon-reflect.sh check \
+    || die "new ruleset failed pre-check; nothing installed, existing reflection untouched"
 fi
 
 # --- install with backup of anything we overwrite -------------------------
@@ -62,9 +69,24 @@ fi
 
 run systemctl daemon-reload
 run systemctl enable loon-reflect.service loon-reflect-reconcile.timer
-# restart (not enable --now): a oneshot+RemainAfterExit unit that is already
-# active would otherwise silently keep the OLD rules after an upgrade.
-run systemctl restart loon-reflect.service
+# Apply the NEW rules directly (atomic table replace) instead of
+# `systemctl restart`: restart would first run the old unit's ExecStop
+# (remove: delete table + withdraw route) and only then apply — if the
+# new apply failed, a working reflection would already be torn down.
+# Direct apply syntax-checks before replacing anything; on failure the
+# old table and route stay exactly as they were.
+if [[ "$DRY_RUN" == "1" ]]; then
+  echo "[dry-run] source /etc/loon-reflect.conf; /usr/local/sbin/loon-reflect.sh check && /usr/local/sbin/loon-reflect.sh apply"
+  echo "[dry-run] systemctl start loon-reflect.service (no-op if already active)"
+else
+  # shellcheck disable=SC1091
+  [[ -f /etc/loon-reflect.conf ]] && { set -a; . /etc/loon-reflect.conf; set +a; }
+  /usr/local/sbin/loon-reflect.sh check \
+    || die "new ruleset failed pre-check; existing reflection untouched"
+  /usr/local/sbin/loon-reflect.sh apply \
+    || die "apply failed; previous table/route state preserved by loon-reflect.sh"
+  systemctl start loon-reflect.service
+fi
 run systemctl restart loon-reflect-reconcile.timer
 
 # --- readback verification -------------------------------------------------

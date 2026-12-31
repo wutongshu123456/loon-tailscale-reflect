@@ -7,7 +7,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: shellcheck
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck nftables
           shellcheck -S warning loon-reflect.sh install.sh uninstall.sh tests/run-tests.sh
       - name: local tests (fake tailscale/nft, JSON fixtures)
         run: bash tests/run-tests.sh
+      - name: real nftables syntax check of generated ruleset
+        env:
+          STATUS_JSON_FILE: tests/fixtures/status.json
+          PREFS_JSON_FILE: tests/fixtures/prefs.json
+          NAS_IP_OVERRIDE: 100.64.0.1
+          TS_IFACE: tailscale0
+        run: sudo -E bash loon-reflect.sh check
