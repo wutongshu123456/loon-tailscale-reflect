@@ -17,4 +17,4 @@ jobs:
           PREFS_JSON_FILE: tests/fixtures/prefs.json
           NAS_IP_OVERRIDE: 100.64.0.1
           TS_IFACE: tailscale0
-        run: sudo -E bash loon-reflect.sh check
+        run: sudo STATUS_JSON_FILE=$STATUS_JSON_FILE PREFS_JSON_FILE=$PREFS_JSON_FILE NAS_IP_OVERRIDE=$NAS_IP_OVERRIDE TS_IFACE=$TS_IFACE bash loon-reflect.sh check

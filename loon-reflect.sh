@@ -227,6 +227,7 @@ except Exception:
 join_csv() { local IFS=,; echo "$*"; }
 
 wait_online() {
+  [[ -n "${NAS_IP_OVERRIDE:-}" ]] && return 0  # test/CI hook: no real tailscaled
   [[ "$DRY_RUN" == "1" && -n "${STATUS_JSON_FILE:-}" ]] && return 0
   local waited=0 ip
   while :; do
