@@ -37,7 +37,8 @@ fi
 # --- install with backup of anything we overwrite -------------------------
 backup() {
   [[ -e "$1" ]] || return 0
-  local bak="$1.bak.$(date +%Y%m%d%H%M%S)"
+  local bak
+  bak="$1.bak.$(date +%Y%m%d%H%M%S)"
   run cp -a "$1" "$bak"
   echo "backed up $1 -> $bak"
 }

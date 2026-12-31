@@ -2,7 +2,7 @@
 # Local tests: fake tailscale/nft/sysctl binaries + JSON fixtures.
 # No root, no real tailscale/nft needed. Run: bash tests/run-tests.sh
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
