@@ -93,6 +93,7 @@ OUT="$(bash loon-reflect.sh status)"
 check "status shows instances" "grep -q '100.64.0.14' <<<\"\$OUT\""
 check "status route approved" "grep -q 'APPROVED' <<<\"\$OUT\""
 check "status judgement" "grep -q 'judgement' <<<\"\$OUT\""
+check "status judgement names probe timeout" "grep -q 'Probe Timeout to 1000ms' <<<\"$OUT\""
 
 echo "== remove restores =="
 : >"$LOG"
@@ -127,6 +128,8 @@ bash loon-reflect.sh apply >/dev/null
 OUT="$(bash loon-reflect.sh reconcile)"
 check "reconcile reports unchanged" "grep -q 'instances unchanged' <<<\"\$OUT\""
 check "reconcile does not replace table" "! grep -q '^nft -f' '$LOG'"
+check "reconcile warms online instances" "grep -q '^tailscale ping .*100.64.0.14' '$LOG'"
+check "reconcile does not warm offline instance" "! grep -q '^tailscale ping .*100.64.0.13' '$LOG'"
 
 echo "== rollback: advertise failure keeps route+table together =="
 # prefs fixture already advertises 10.7.0.1/32 (was_advertised=1):

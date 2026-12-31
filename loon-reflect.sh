@@ -41,15 +41,19 @@
 #   CT_MARK           conntrack mark (default 0x00107001; change if another
 #                     service on this host already uses it)
 #   WAIT_TIMEOUT      seconds to wait for tailscale online (default 60)
+#   WARM_PEERS        1/0 keep direct paths warm in reconcile (default 1)
+#   WARM_TIMEOUT      per-ping timeout for warm-up (default 1s)
 #   STATE_DIR         state dir (default /var/lib/loon-reflect)
 set -euo pipefail
 
-VERSION="2.1.0"
+VERSION="2.1.1"
 REFLECT_IP="${REFLECT_IP:-10.7.0.1}"
 IOS_HOST_PREFIX="${IOS_HOST_PREFIX:-loon-iphone}"
 IOS_DISCOVER="${IOS_DISCOVER:-1}"
 CT_MARK="${CT_MARK:-0x00107001}"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-60}"
+WARM_PEERS="${WARM_PEERS:-1}"
+WARM_TIMEOUT="${WARM_TIMEOUT:-1s}"
 STATE_DIR="${STATE_DIR:-/var/lib/loon-reflect}"
 SYSCTL_FILE="${SYSCTL_FILE:-/etc/sysctl.d/99-loon-reflect.conf}"
 TABLE="${TABLE:-loon_reflect}"
@@ -280,6 +284,34 @@ state_put() {
   printf '%s\n' "$2" >"$STATE_DIR/$1"
 }
 
+# Keep a direct (non-DERP) path warm to online instances. SideStore's
+# reachability probe has a short TCP timeout (~150-250ms); a cold DERP
+# path can exceed it and show "Reachable: No" even though the real
+# refresh (longer timeout) succeeds and counters grow. Warming in the
+# minute reconcile keeps NAT traversal established. Best-effort only:
+# never fail apply/reconcile because a peer did not answer.
+warm_peers() {
+  [[ "$WARM_PEERS" == "1" && "$DRY_RUN" != "1" ]] || return 0
+  local -a online=()
+  while IFS= read -r ip; do [[ -n "$ip" ]] && online+=("$ip"); done < <(
+    ts_status_json | IOS_HOST_PREFIX="$IOS_HOST_PREFIX" python3 -c '
+import json, os, sys
+prefix = os.environ["IOS_HOST_PREFIX"]
+try: data = json.load(sys.stdin)
+except Exception: sys.exit(0)
+for peer in (data.get("Peer") or {}).values():
+    names = [peer.get("HostName") or "", (peer.get("DNSName") or "").split(".")[0]]
+    if peer.get("Online") and any(n == prefix or n.startswith(prefix + "-") for n in names):
+        for ip in peer.get("TailscaleIPs") or []:
+            if ":" not in ip: print(ip)
+' 2>/dev/null || true)
+  local ip
+  for ip in "${online[@]}"; do
+    "$TAILSCALE_BIN" ping --c=3 --timeout="$WARM_TIMEOUT" "$ip" >/dev/null 2>&1 &
+  done
+  wait 2>/dev/null || true
+}
+
 apply() {
   need_cmd python3
   [[ "$DRY_RUN" == "1" ]] || need_cmd "$NFT_BIN"
@@ -336,6 +368,7 @@ sys.exit(0 if os.environ["REFLECT_IP"]+"/32" in routes else 1)'; then
         && "$was_advertised" == "1" ]] \
      && "$NFT_BIN" list table ip "$TABLE" >/dev/null 2>&1; then
     log "reconcile: instances unchanged (${ips[*]}); table and counters kept"
+    warm_peers
     return 0
   fi
 
@@ -424,7 +457,7 @@ status() {
   log "ip_forward   : $("$SYSCTL_BIN" -n net.ipv4.ip_forward 2>/dev/null || echo '?')"
   log "-- counters (first packet per connection only) --"
   if "$NFT_BIN" list table ip "$TABLE" 2>/dev/null | grep -E 'comment|counter' ; then
-    log "judgement    : prerouting counter 0 = traffic never reached reflector (check include-tun/rule/route approval/Loon reconnect); prerouting grows but app fails = return path (allow-inbound, peer-passthrough-ports, app loopback settings, Wi-Fi)."
+    log "judgement    : prerouting counter 0 = traffic never reached reflector (check include-tun/rule/route approval/Loon reconnect); counters grow + refresh works but SideStore says Reachable No = short TCP probe timeout (raise Settings > Developer Options > Device (TCP) Probe Timeout to 1000ms); counters grow but refresh fails = return path (allow-inbound, peer-passthrough-ports, app loopback settings, Wi-Fi)."
   else
     log "<table ip ${TABLE} not loaded — run apply>"
   fi

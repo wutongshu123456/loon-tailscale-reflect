@@ -3,7 +3,7 @@ name: loon-tailscale-reflect
 description: Deploy, verify, troubleshoot or roll back a Tailscale external reflector that replaces Loon's removed IP Rewrite reflect loopback and LocalDevVPN, so 10.7.0.1 traffic (e.g. SideStore refresh) works while Loon stays the only VPN. Use when the user asks to set this up, fix loopback refresh, or remove it.
 ---
 
-# Loon Tailscale External Reflector — Agent Skill (self-maintained v2.1)
+# Loon Tailscale External Reflector — Agent Skill (self-maintained v2.1.1)
 
 This repository is maintained independently; do not sync from any upstream.
 Human-facing explanation: `README.md`. This file is your operating procedure.
@@ -73,7 +73,7 @@ Reconnect Loon once, real Refresh All on Wi-Fi, then
 `sudo loon-reflect.sh status`. Counters count first packet per connection
 only. "Reachable: No" on the connection page is a one-shot probe on page
 open and may be stale (Loon reconnect / instance drift) — trust a real
-refresh plus counter delta. Never claim success from config writes alone:
+refresh plus counter delta. If counters grow and refresh succeeds but the page still says No, the SideStore TCP probe timeout is too short (observed cancels at ~150ms): raise Settings > Developer Options > Device (TCP) Probe Timeout to 1000ms. Reconcile also warms direct paths to online instances every minute. Never claim success from config writes alone:
 PrimaryRoutes approved + counters move + app succeeds.
 
 ## Troubleshoot by counter (status first)
@@ -82,6 +82,7 @@ PrimaryRoutes approved + counters move + app succeeds.
   order/policy, route approval, node online, Loon reconnected, Connect
   On Demand (iOS Settings → General → VPN & Device Management → VPN →
   Loon ⓘ; unlock once after reboot; side effect: manual stop relaunches).
+- Counters grow + refresh succeeds + Reachable No: probe timeout, raise Device (TCP) Probe Timeout to 1000ms; do not call reflection broken.
 - Prerouting grows, app fails: return path / app side — postrouting
   counter, peer-passthrough-ports, allow-inbound, local-loopback off,
   device IP, Wi-Fi (confirm, don't guess from status-bar icons),
@@ -102,7 +103,7 @@ the `10.7.0.1/32` approval in Tailscale admin.
 
 ## Development
 
-`bash tests/run-tests.sh` (fakes + synthetic-IP fixtures, 42 checks);
+`bash tests/run-tests.sh` (fakes + synthetic-IP fixtures, 45 checks);
 `--dry-run` prints only; `loon-reflect.sh check` = generate + real
 `nft -c`, changes nothing. CI: shellcheck + tests + real nftables syntax
 check (fake nft cannot catch real syntax errors, e.g. `comment` must be

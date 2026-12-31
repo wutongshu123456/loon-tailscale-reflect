@@ -1,6 +1,6 @@
 # Loon Tailscale 外部反射（替代 reflect 回环 / LocalDevVPN）
 
-> 自维护版 v2.1：借鉴原思路，代码自己维护、自己适配，与上游断开，不再跟随上游更新。
+> 自维护版 v2.1.1：借鉴原思路，代码自己维护、自己适配，与上游断开，不再跟随上游更新。
 > 这也是一个给个人 AI 助理用的 skill：把仓库链接发给助理，让它读 `SKILL.md` 按流程配置；你只需要跑 sudo 安装、在 Tailscale 后台批准路由。
 
 Loon 3.5.4 起移除了 IP Rewrite，旧的 `10.7.0.1 = reflect` 本地回环不再生效。依赖回环的东西（SideStore 刷新最常见）只能切 LocalDevVPN，但 iOS 同一时间只有一个 VPN，切过去就失去 Loon 代理，且 LocalDevVPN 已下架。
@@ -77,11 +77,12 @@ Loon 断开重连一次，连 Wi-Fi 点「全部刷新」，再看：
 sudo loon-reflect.sh status
 ```
 
-计数只统计每条连接第一个包，一次成功刷新每链几包是正常的。连接配置页「可达 No」只在打开页面时探一次、不自动刷新，可能是旧结果；以真实刷新 + 计数涨幅为准。
+计数只统计每条连接第一个包，一次成功刷新每链几包是正常的。连接配置页「可达 No」可能是旧探测结果，也可能是 SideStore 的 TCP 探测超时太短（实测约 150ms 取消、真实刷新却成功且计数涨）：去设置 → 高级设置底部「开发者选项」→「Device (TCP) Probe Timeout / 设备 TCP 探测超时」调到 1000ms，再回连接配置确认。reconcile 每分钟还会对在线实例做 Tailscale ping 保直连路径，减少冷启动走 DERP 的延迟。
 
 ## 排障（先跑 status，按计数分界）
 
 - **prerouting 计数 0**：流量没到反射主机。查 `include-tun`、规则命中、路由批准（PrimaryRoutes）、Loon 节点在线、改完是否重连、按需连接是否开（重启自动连：iOS 设置 → 通用 → VPN 与设备管理 → VPN → Loon ⓘ → 按需连接；重启后先解锁一次）。
+- **计数涨、刷新成功但可达 No**：探测超时太短，按上面把 Device (TCP) Probe Timeout 调到 1000ms；不要误判成反射不通。
 - **计数涨但刷新失败**：回程/应用侧。查 postrouting 计数、`peer-passthrough-ports`、`allow-inbound`、SideStore 本地回环是否关、设备 IP、Wi-Fi、RemotePairing 端口是否漂移（设置 → 网络发现 mDNS 看 `_remotepairing._tcp` 端口）。
 - **组网里多个 `loon-iphone-N`**：正常，自动全覆盖。
 - **回环正常但代理下载失败**：Loon 代理本身问题，与反射无关。
@@ -98,7 +99,7 @@ sudo ./uninstall.sh            # 保留 /etc/loon-reflect.conf 加 --keep-config
 ## 开发与测试
 
 ```bash
-bash tests/run-tests.sh        # 假 tailscale/nft + 合成 IP 样例，42 项
+bash tests/run-tests.sh        # 假 tailscale/nft + 合成 IP 样例，45 项
 bash loon-reflect.sh --dry-run apply   # 只打印不执行
 sudo loon-reflect.sh check     # 只生成并 nft -c 预检，不改任何东西
 ```
