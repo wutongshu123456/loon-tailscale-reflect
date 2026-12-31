@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile loon-reflect rules with current Loon Tailscale instances
+After=tailscaled.service
+Wants=tailscaled.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/loon-reflect.conf
+# Re-applying is idempotent and atomic; picks up new loon-iphone-N
+# instances after Loon reconnects, so drift self-heals within a minute.
+ExecStart=/usr/local/sbin/loon-reflect.sh reconcile

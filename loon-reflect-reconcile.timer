@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile loon-reflect every minute (instance drift self-heal)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=10s
+Unit=loon-reflect-reconcile.service
+
+[Install]
+WantedBy=timers.target

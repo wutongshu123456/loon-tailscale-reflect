@@ -1,15 +1,19 @@
 [Unit]
 Description=Loopback 10.7.0.1 Tailscale nftables Reflector
 After=network-online.target tailscaled.service docker.service
-Wants=tailscaled.service
+Wants=network-online.target tailscaled.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# EDIT: set IOS_IP to the iPhone's Tailscale IP
-Environment=IOS_IP=100.x.x.x
-ExecStart=/usr/local/sbin/loon-reflect.sh
+# Optional config: IOS_IP / IOS_HOST_PREFIX / REFLECT_IP / CT_MARK …
+# Default is auto-discovery of loon-iphone* instances; no edit needed.
+EnvironmentFile=-/etc/loon-reflect.conf
+# The script itself waits for tailscaled to be truly online (WAIT_TIMEOUT).
+ExecStart=/usr/local/sbin/loon-reflect.sh apply
 ExecStop=/usr/local/sbin/loon-reflect.sh remove
+Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target

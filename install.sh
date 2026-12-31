@@ -1,14 +1,74 @@
 #!/usr/bin/env bash
-# Run with sudo after editing IOS_IP in loon-reflect.service.
+# Install loon-reflect (self-maintained edition). Run with sudo.
+#   sudo ./install.sh [--dry-run]
+# Auto-discovers Loon instances by hostname prefix; no IOS_IP editing
+# needed unless discovery does not fit your setup (see loon-reflect.conf).
 set -euo pipefail
 cd "$(dirname "$0")"
-if grep -q 'IOS_IP=100.x.x.x' loon-reflect.service; then
-  echo "Edit IOS_IP in loon-reflect.service first (iPhone Tailscale IP)." >&2
-  exit 1
+DRY_RUN=0
+[[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+run() { if [[ "$DRY_RUN" == "1" ]]; then printf '[dry-run] %s\n' "$*"; else "$@"; fi; }
+
+# --- validation (fail early, before touching anything) --------------------
+if [[ "$DRY_RUN" != "1" && "$(id -u)" != "0" ]]; then
+  die "run with sudo (root required to install systemd units and nft rules)"
 fi
-install -m 0755 loon-reflect.sh /usr/local/sbin/loon-reflect.sh
-install -m 0644 loon-reflect.service /etc/systemd/system/loon-reflect.service
-systemctl daemon-reload
-systemctl enable --now loon-reflect.service
-systemctl --no-pager status loon-reflect.service || true
-nft list table ip loon_reflect
+for cmd in bash python3 tailscale nft systemctl; do
+  command -v "$cmd" >/dev/null 2>&1 || die "required command not found: $cmd"
+done
+bash -n loon-reflect.sh || die "loon-reflect.sh has a syntax error"
+
+# Validate any explicitly configured IOS_IP (format + CGNAT range + peer).
+if [[ -f loon-reflect.conf ]]; then
+  # shellcheck disable=SC1091
+  set -a; . ./loon-reflect.conf; set +a
+fi
+if [[ -n "${IOS_IP:-}" ]]; then
+  IFS=, read -ra _ips <<<"$IOS_IP"
+  for ip in "${_ips[@]}"; do
+    ip="${ip//[[:space:]]/}"
+    [[ "$ip" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}$ ]] \
+      || die "IOS_IP '$ip' is not a Tailscale CGNAT address (100.64.0.0/10); fix loon-reflect.conf or leave IOS_IP empty for auto-discovery"
+  done
+fi
+
+# --- install with backup of anything we overwrite -------------------------
+backup() {
+  [[ -e "$1" ]] || return 0
+  local bak="$1.bak.$(date +%Y%m%d%H%M%S)"
+  run cp -a "$1" "$bak"
+  echo "backed up $1 -> $bak"
+}
+backup /usr/local/sbin/loon-reflect.sh
+backup /etc/systemd/system/loon-reflect.service
+backup /etc/systemd/system/loon-reflect-reconcile.service
+backup /etc/systemd/system/loon-reflect-reconcile.timer
+
+run install -m 0755 loon-reflect.sh /usr/local/sbin/loon-reflect.sh
+run install -m 0644 loon-reflect.service /etc/systemd/system/loon-reflect.service
+run install -m 0644 loon-reflect-reconcile.service /etc/systemd/system/loon-reflect-reconcile.service
+run install -m 0644 loon-reflect-reconcile.timer /etc/systemd/system/loon-reflect-reconcile.timer
+# Config: install once, never overwrite the user's copy.
+if [[ ! -e /etc/loon-reflect.conf ]]; then
+  run install -m 0644 loon-reflect.conf.example /etc/loon-reflect.conf
+else
+  echo "keeping existing /etc/loon-reflect.conf"
+fi
+
+run systemctl daemon-reload
+run systemctl enable loon-reflect.service loon-reflect-reconcile.timer
+# restart (not enable --now): a oneshot+RemainAfterExit unit that is already
+# active would otherwise silently keep the OLD rules after an upgrade.
+run systemctl restart loon-reflect.service
+run systemctl restart loon-reflect-reconcile.timer
+
+# --- readback verification -------------------------------------------------
+if [[ "$DRY_RUN" != "1" ]]; then
+  systemctl --no-pager status loon-reflect.service || true
+  /usr/local/sbin/loon-reflect.sh status
+  nft list table ip loon_reflect >/dev/null \
+    || die "nft table missing after install — check: journalctl -u loon-reflect"
+  echo "OK. Approve 10.7.0.1/32 in the Tailscale admin console if status says NOT primary."
+fi

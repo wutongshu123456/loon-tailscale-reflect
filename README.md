@@ -104,3 +104,43 @@ MIT
 
 - Loon 官方 Telegram 频道：https://t.me/LoonNews（群组：https://t.me/Loon0x00）
 - Loon 官方文档：https://nsloon.app/docs/intro/
+
+---
+
+## 自维护版 v2（本仓库与上游断开，自己维护）
+
+借鉴原思路、代码自己维护自己适配，不再跟随上游更新。相比原版（单 IP 写死）的主要改进，全部来自实机踩坑：
+
+1. **实例自动发现**：按主机名前缀 `loon-iphone` 自动发现全部 Loon 内置 Tailscale 实例（含离线的），每分钟 timer 对账。Loon 重连新建实例、源 IP 漂移不再失效——这是原版最常见的「装好没几天又 No」原因。
+2. **无黑洞安装顺序**：先生成并 `nft -c` 预检规则、原子替换表，再通告路由；失败自动回滚。原版先通告路由后建表，中间失败包会被吸走无处可去。
+3. **升级真生效**：install 用 `systemctl restart` 并回读 `status` 核对，不再 `enable --now` 假成功；覆盖前自动备份。
+4. **路由解析正规化**：python3 解析 `AdvertiseRoutes`，待批准路由保留不丢；解析失败停下报错，不拿空列表覆盖。
+5. **卸载干净**：`uninstall.sh` 恢复通告路由与 `ip_forward` 原值、删 sysctl 文件和状态目录。
+6. **FORWARD 进自有 nft 表**：不再混搭 iptables，Docker 重启冲不掉。
+7. **开机自愈**：脚本等 tailscaled 真正 online（超时上限），服务失败自动重试，timer 每分钟对账。
+8. **排障一条命令**：`sudo loon-reflect.sh status` 输出实例、路由批准状态、每实例命名计数和判断结论。
+9. **SNAT 精确匹配**：prerouting 打 conntrack mark，postrouting 只改带 mark 的包，不误伤其他手机流量。
+10. **参数外置**：`/etc/loon-reflect.conf`（前缀、反射地址、接口自动探测、mark、超时），默认值即原行为。
+11. **安装校验**：查 root/依赖/IP 格式与 CGNAT 段，填错当场报错。
+12. **测试与 CI**：`bash tests/run-tests.sh`（假 tailscale/nft + JSON 样例，28 项），GitHub Actions 跑 shellcheck + 测试；`--dry-run` 只打印不执行。
+
+### 部署（v2）
+
+```bash
+sudo ./install.sh
+```
+
+不用再编辑 IOS_IP（自动发现）；特殊情况改 `/etc/loon-reflect.conf`。其余步骤（后台批准 `10.7.0.1/32`、Loon 三处改动、SideStore 关本地回环填 `10.7.0.1`）同上文。回滚用 `sudo ./uninstall.sh`。
+
+### `ipv6-vif = off` 说明
+
+这是 Loon 侧全局开关，服务端改不了。原理：开着 IPv6 VIF 时，`10.7.0.1` 这类 IPv4 回环流量可能被 VIF 路径绕过 `include-tun`，包根本不进隧道、计数为 0。是否所有环境都必须关，取决于 Loon 版本与 `bypass-tun` 配置——**待真机对照测试**：可先只写 `include-tun` 不关 ipv6-vif 重连试刷新，看 `status` 计数；计数涨且刷新成功就不必关。结论请标注 Loon 版本再写回本文档。关了之后 IPv6 场景异常先怀疑它。
+
+### 排障补充（实测分支）
+
+- **中文版 SideStore 界面**：设置 → 连接配置 → 关「使用本地回环 / VPN」，「设备目标 IP」填 `10.7.0.1`，RemotePair 端口默认 `49152`（SideStore 自带默认，非本方案设定），点确认。
+- **显示「可达 No」但计数已涨**：连接配置页的探测只在打开页面时跑一次，不自动刷新；No 可能是 Loon 重连未完成/实例漂移期间的旧结果。别被 No 吓住，直接点「全部刷新」实测，再看 `status` 计数涨幅。
+- **实例漂移**：组网里出现多个 `loon-iphone-N` 是正常的（Loon 每次重连可能新建）。v2 自动全覆盖；原版写死单 IP 时活跃实例一换就失效。
+- **iPhone 重启后自动连**：iOS 设置 → 通用 → VPN 与设备管理 → VPN → Loon ⓘ → 打开「按需连接」；重启后需先解锁一次。副作用：临时关代理会被系统拉回，要先关按需连接。
+- **刷新仍需 Wi-Fi**：反射只替代回环，不替代 SideStore 的 Wi-Fi 检查；但先确认手机真连着 Wi-Fi 再下结论，别凭状态栏图标猜。
+- **端口漂移**：RemotePairing 实际端口可能偏离 49152（设置 → 网络发现 mDNS 看 `_remotepairing._tcp` 广播端口），漂移就改连接配置里的端口。

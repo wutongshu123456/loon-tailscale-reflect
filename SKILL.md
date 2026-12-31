@@ -60,3 +60,38 @@ Then remove the three Loon changes and cancel the `10.7.0.1/32` approval in Tail
 - Loon official Telegram channel: https://t.me/LoonNews (group: https://t.me/Loon0x00)
 - Loon docs: https://nsloon.app/docs/intro/
 - Method source: https://www.nodeseek.com/post-1161328-1
+
+---
+
+## Self-maintained v2 (this fork; upstream detached)
+
+This fork is maintained independently; do not sync from upstream. Key
+differences an agent must know:
+
+- **No IOS_IP editing**: instances are auto-discovered by hostname prefix
+  `loon-iphone` (all of them, including offline) and reconciled every
+  minute by `loon-reflect-reconcile.timer`. Instance drift after Loon
+  reconnects is the #1 cause of "worked, then suddenly No" on the
+  original single-IP version.
+- **Install**: `sudo ./install.sh` (validates, backs up, restarts,
+  readback-verifies). **Remove**: `sudo ./uninstall.sh` (restores routes,
+  ip_forward, deletes sysctl/state). Config: `/etc/loon-reflect.conf`.
+- **Diagnose first with** `sudo loon-reflect.sh status` — instances,
+  route approval, per-instance named counters, judgement line. Counters
+  count first packet per connection only.
+- **"Reachable: No" but counters grow** = stale probe (the SideStore
+  connection page probes once on open, during Loon reconnect/instance
+  drift). Trust a real Refresh All + counter delta, not the No.
+- **Chinese SideStore UI**: 设置 → 连接配置 → turn off
+  「使用本地回环 / VPN」, 「设备目标 IP」= `10.7.0.1`, RemotePair port
+  default `49152` (SideStore's own default), confirm.
+- **iPhone reboot auto-connect**: iOS Settings → General → VPN & Device
+  Management → VPN → Loon ⓘ → Connect On Demand. Unlock once after
+  reboot. Side effect: manually stopping Loon gets relaunched.
+- **ipv6-vif=off** is a global Loon-side switch; whether it is required
+  in every environment is pending on-device A/B testing (try include-tun
+  alone, watch counters). Record Loon version with any conclusion.
+- **Tests**: `bash tests/run-tests.sh` locally (fakes + fixtures);
+  `--dry-run` prints without changing anything. CI runs shellcheck.
+- Never claim success from config writes: verify PrimaryRoutes contains
+  `10.7.0.1/32`, counters move on a real refresh, and the app succeeds.

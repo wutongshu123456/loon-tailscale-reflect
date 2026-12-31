@@ -1,0 +1,25 @@
+# loon-reflect config — copied to /etc/loon-reflect.conf on first install.
+# Defaults work for the common case; everything below is optional.
+
+# Auto-discover Loon embedded-Tailscale instances by hostname prefix
+# (loon-iphone, loon-iphone-2, …). This is what makes instance drift
+# after Loon reconnects a non-event. Change if your node hostname differs.
+#IOS_HOST_PREFIX=loon-iphone
+#IOS_DISCOVER=1
+
+# Extra explicit iPhone IPs (comma separated), merged with discovered ones.
+# Leave empty for pure auto-discovery.
+#IOS_IP=
+
+# Loopback address to reflect.
+#REFLECT_IP=10.7.0.1
+
+# Tailscale interface (default: auto-detect from the reflector's own IP).
+#TS_IFACE=tailscale0
+
+# Conntrack mark used to tag reflected packets. Change only if another
+# service on this host already uses 0x00107001.
+#CT_MARK=0x00107001
+
+# Seconds to wait for tailscaled to come online at boot.
+#WAIT_TIMEOUT=60
